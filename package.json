@@ -1,0 +1,79 @@
+{
+  "name": "trpc-crypto-market-api",
+  "version": "0.1.0",
+  "description": "Typed tRPC v11 crypto market data API across 10 exchanges with live Hyperliquid WebSocket SSE subscriptions, built on the Siebly SDKs.",
+  "type": "module",
+  "license": "MIT",
+  "bin": {
+    "trpc-crypto-market-api": "./dist/server.js"
+  },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./client": {
+      "types": "./dist/client.d.ts",
+      "import": "./dist/client.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc",
+    "typecheck": "tsc --noEmit",
+    "start": "node dist/server.js",
+    "smoke": "node dist/smoke.js"
+  },
+  "keywords": [
+    "trpc",
+    "typescript",
+    "hyperliquid",
+    "crypto",
+    "market-data",
+    "websocket",
+    "sse",
+    "binance",
+    "bybit",
+    "okx",
+    "kraken",
+    "coinbase",
+    "orderbook",
+    "candlesticks",
+    "nodejs"
+  ],
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "dependencies": {
+    "@siebly/htx-api": "^1.1.0",
+    "@siebly/hyperliquid-api": "^1.0.5",
+    "@siebly/kraken-api": "^1.2.0",
+    "binance": "^3.7.0",
+    "bitget-api": "^3.3.0",
+    "bybit-api": "^4.9.0",
+    "coinbase-api": "^1.4.0",
+    "gateio-api": "^1.7.0",
+    "kucoin-api": "^2.7.0",
+    "okx-api": "^3.2.11",
+    "@trpc/server": "^11.0.0",
+    "@trpc/client": "^11.0.0",
+    "eventsource": "^3.0.0",
+    "zod": "^3.24.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "typescript": "^5.8.0"
+  },
+  "files": [
+    "dist"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/harbourlark/trpc-crypto-market-api.git"
+  },
+  "homepage": "https://github.com/harbourlark/trpc-crypto-market-api#readme",
+  "bugs": {
+    "url": "https://github.com/harbourlark/trpc-crypto-market-api/issues"
+  }
+}
