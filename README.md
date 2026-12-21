@@ -1,20 +1,31 @@
 # trpc-crypto-market-api
 
-Typed [tRPC v11](https://trpc.io) crypto market data API for Node.js and TypeScript, with live Hyperliquid WebSocket updates delivered as native tRPC SSE subscriptions.
+[![Node.js >=20](https://img.shields.io/badge/node-%3E%3D20-339933)](https://nodejs.org/)
+[![TypeScript](https://img.shields.io/badge/TypeScript-5.8-3178C6)](https://www.typescriptlang.org/)
+[![tRPC v11](https://img.shields.io/badge/tRPC-v11-2596BE)](https://trpc.io/)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](./LICENSE)
 
-It covers 10 exchanges: Hyperliquid, Binance, Bybit, OKX, Bitget, KuCoin, Gate.io, Coinbase, Kraken, and HTX. No API keys are required for market data. Every exchange request goes through its typed TypeScript SDK from [Siebly](https://siebly.io) ([siebly.com](https://siebly.com)), so the repo contains no hand-rolled exchange REST clients and no hardcoded exchange URLs.
+Typed [tRPC v11](https://trpc.io/) crypto market data API and client covering **10 exchanges** with live Hyperliquid WebSocket Server-Sent Events (SSE) subscriptions, built on the official [Siebly](https://siebly.io) TypeScript SDKs ([siebly.com](https://siebly.com) | [docs.siebly.com](https://docs.siebly.com/)).
 
-## Features
+Runs standalone with zero extra web framework and zero exchange API keys required.
 
-- One `cryptoMarketRouter` with end-to-end types via `export type CryptoMarketRouter`
-- Standalone server through `@trpc/server/adapters/standalone`, with no extra web framework
-- Typed client with `splitLink`, `httpBatchLink` (queries) and `httpSubscriptionLink` (SSE subscriptions)
-- Cross-exchange ticker comparison in parallel, with best bid and best ask venue
-- Normalised L2 order books with mid price and spread in basis points
-- OHLCV candles on all 10 exchanges
-- Hyperliquid predicted funding rates and perp market contexts
-- `hyperliquidStream` subscription: an `async function*` generator streaming live `l2Book` and `activeAssetCtx` updates from the `@siebly/hyperliquid-api` `WebsocketClient`, closing the socket cleanly when the client unsubscribes
-- Input validation with zod, strict TypeScript, Node 20 and 22
+## Architecture
+
+```text
+  Typed tRPC v11 Client (createCryptoMarketClient)
+   |-- Queries (httpBatchLink) ------------> POST/GET /health, /exchanges, /ticker,
+   |                                                  /tickers, /orderbook, /candles,
+   |                                                  /hyperliquidFunding
+   `-- Subscriptions (httpSubscriptionLink) -> SSE   /hyperliquidStream
+                                                        |
+                                                        v
+  Standalone tRPC HTTP Server (startServer / CLI)
+   |-- Zod input validation & exchange deduplication
+   |-- Lazy per-exchange Siebly REST client cache (src/clients.ts)
+   `-- @siebly/hyperliquid-api WebsocketClient (async generator + tracked() SSE)
+```
+
+Every exchange call goes through its corresponding Siebly SDK rather than hand-written `fetch` calls or hardcoded endpoint URLs.
 
 ## Quick start
 
@@ -23,91 +34,153 @@ git clone https://github.com/harbourlark/trpc-crypto-market-api.git
 cd trpc-crypto-market-api
 npm install
 npm run build
-npm start          # listens on http://127.0.0.1:3000
-npm run smoke      # live check of every procedure on an ephemeral port
+npm run smoke
 ```
 
-Environment variables: `PORT` (default 3000), `HOST` (default 127.0.0.1), `HYPERLIQUID_TESTNET=true`, `LOG_REQUESTS=true`.
+`npm run smoke` starts the server on an ephemeral local port and verifies the client cache, all 10 live mainnet exchanges, exchange deduplication, `BAD_REQUEST` input validation guardrails, and a live Hyperliquid WebSocket SSE stream (`l2Book` and `activeAssetCtx`) with no API keys.
 
-## Procedures
+## Running the CLI server
 
-| Procedure | Type | Input |
-| --- | --- | --- |
-| `health` | query | none |
-| `exchanges` | query | none |
-| `ticker` | query | `{ exchange, base, quote? }` |
-| `tickers` | query | `{ base, exchanges? }` |
-| `orderbook` | query | `{ exchange, base, depth? }` |
-| `candles` | query | `{ exchange, base, quote?, interval?, limit? }` |
-| `hyperliquidFunding` | query | `{ coins?, limit? }` |
-| `hyperliquidStream` | subscription | `{ coin }` |
+```bash
+npm start
+# or with options:
+node dist/server.js --port 3000 --host 127.0.0.1 --log
+```
 
-## Client usage
+CLI flags and environment variables:
+
+| Flag | Environment variable | Default | Description |
+| --- | --- | --- | --- |
+| `-p, --port <number>` | `PORT` | `3000` | Port to listen on (`0` for ephemeral port) |
+| `--host <address>` | `HOST` | `127.0.0.1` | Interface to bind |
+| `--testnet` | `HYPERLIQUID_TESTNET=true` | `false` | Use Hyperliquid testnet for REST and SSE streams |
+| `--log` | `LOG_REQUESTS=true` | `false` | Log incoming tRPC requests and errors |
+| `-v, --version` | - | - | Print package version and exit |
+| `-h, --help` | - | - | Print CLI usage and exit |
+
+Invalid arguments or port values exit with status code `2`. The server handles `SIGINT` and `SIGTERM` for graceful shutdown.
+
+## Programmatic usage
+
+### Server and typed client
+
+```ts
+import {
+  startServer,
+  createCryptoMarketClient,
+} from "trpc-crypto-market-api";
+
+const server = await startServer(3000, { testnet: false, enableLogger: true });
+const client = createCryptoMarketClient(server.url);
+
+// 10-exchange BTC best bid/ask comparison
+const summary = await client.tickers.query({ base: "BTC" });
+console.log(summary.bestBidVenue, summary.bestAskVenue, summary.crossSpreadBps);
+
+// Hyperliquid L2 order book with mid price and spread in bps
+const book = await client.orderbook.query({
+  exchange: "hyperliquid",
+  base: "ETH",
+  depth: 10,
+});
+console.log(book.midPrice, book.spreadBps);
+
+// Hyperliquid perp funding rates
+const funding = await client.hyperliquidFunding.query({
+  coins: ["BTC", "ETH", "SOL"],
+});
+console.log(funding.snapshots);
+
+await server.close();
+```
+
+### Live Hyperliquid SSE subscription
+
+`hyperliquidStream` is an `async function*` generator backed by `WebsocketClient` from [`@siebly/hyperliquid-api`](https://docs.siebly.com/hyperliquid/). Events are wrapped with tRPC's `tracked()` helper, and unsubscribing aborts the `AbortSignal` and closes the underlying WebSocket cleanly.
 
 ```ts
 import { createCryptoMarketClient } from "trpc-crypto-market-api/client";
 
 const client = createCryptoMarketClient("http://127.0.0.1:3000");
 
-const summary = await client.tickers.query({ base: "BTC" });
-console.log(summary.succeeded, summary.bestBidVenue, summary.bestAskVenue);
-
-const book = await client.orderbook.query({ exchange: "hyperliquid", base: "ETH", depth: 20 });
-console.log(book.midPrice, book.spreadBps);
-
 const sub = client.hyperliquidStream.subscribe(
   { coin: "BTC" },
   {
-    onData: ({ data }) => {
-      if (data.type === "l2Book") console.log("mid", data.midPrice);
-      else console.log("funding 1h", data.fundingRate1h);
+    onData: (event) => {
+      if (event.data.type === "l2Book") {
+        console.log("L2 mid:", event.data.midPrice);
+      } else {
+        console.log("Funding 1h:", event.data.fundingRate1h);
+      }
     },
+    onError: (err) => console.error("Stream error:", err),
   },
 );
 
-// later
+// Later:
 sub.unsubscribe();
 ```
 
-The client passes the `eventsource` package to `httpSubscriptionLink`, so subscriptions work on Node 20, which has no global `EventSource`. In a browser you can use the same router type with the native `EventSource`.
+`createCryptoMarketClient` passes the `eventsource` package to `httpSubscriptionLink` so SSE subscriptions work on Node 20 as well as Node 22+.
 
-## Mount the router in your own server
+## Procedure reference
 
-```ts
-import { createHTTPServer } from "@trpc/server/adapters/standalone";
-import { cryptoMarketRouter, createContextFactory } from "trpc-crypto-market-api";
-
-createHTTPServer({
-  router: cryptoMarketRouter,
-  createContext: createContextFactory({ testnet: false }),
-}).listen(4000);
-```
-
-Any tRPC v11 adapter (Fastify, Express, Next.js, fetch) works the same way.
-
-## Exchanges and SDKs
-
-All 10 active [Siebly](https://siebly.io) TypeScript exchange SDKs are used (full docs at [docs.siebly.com](https://docs.siebly.com/), Hyperliquid docs at [docs.siebly.com/hyperliquid/](https://docs.siebly.com/hyperliquid/)):
-
-| Exchange | Market format | SDK | Source |
+| Procedure | Type | Input | Description |
 | --- | --- | --- | --- |
-| Hyperliquid | `BTC-PERP` | `@siebly/hyperliquid-api` | [sieblyio/hyperliquid-api](https://github.com/sieblyio/hyperliquid-api) |
-| Binance | `BTCUSDT` | `binance` | [sieblyio/binance](https://github.com/sieblyio/binance) |
-| Bybit | `BTCUSDT` | `bybit-api` | [sieblyio/bybit-api](https://github.com/sieblyio/bybit-api) |
-| OKX | `BTC-USDT` | `okx-api` | [sieblyio/okx-api](https://github.com/sieblyio/okx-api) |
-| Bitget | `BTCUSDT` | `bitget-api` | [sieblyio/bitget-api](https://github.com/sieblyio/bitget-api) |
-| KuCoin | `BTC-USDT` | `kucoin-api` | [sieblyio/kucoin-api](https://github.com/sieblyio/kucoin-api) |
-| Gate.io | `BTC_USDT` | `gateio-api` | [sieblyio/gateio-api](https://github.com/sieblyio/gateio-api) |
-| Coinbase | `BTC-USD` | `coinbase-api` | [sieblyio/coinbase-api](https://github.com/sieblyio/coinbase-api) |
-| Kraken | `XBTUSD` | `@siebly/kraken-api` | [sieblyio/kraken-api](https://github.com/sieblyio/kraken-api) |
-| HTX | `btcusdt` | `@siebly/htx-api` | [sieblyio/htx-api](https://github.com/sieblyio/htx-api) |
+| `health` | Query | None | Server status, UTC timestamp, `testnet` flag, and supported exchange IDs |
+| `exchanges` | Query | None | Metadata and Siebly SDK package names for all 10 exchanges |
+| `ticker` | Query | `{ exchange?, base, quote? }` | Top-of-book bid, ask, mid price, spread (bps), and latency for one exchange |
+| `tickers` | Query | `{ base, exchanges? }` | Parallel best bid/ask across all 10 exchanges (or a deduplicated subset) plus cross-exchange spread |
+| `orderbook` | Query | `{ exchange?, base, depth? }` | Normalised L2 order book (`depth` 1 to 100), mid price, and spread in bps |
+| `candles` | Query | `{ exchange?, base, quote?, interval?, limit? }` | Normalised OHLCV candles (`1m`, `5m`, `15m`, `1h`, `4h`, `1d`, up to 500 bars) |
+| `hyperliquidFunding` | Query | `{ coins?, limit? }` | Hyperliquid perpetual mark/oracle prices, 1h and annualised funding rates, open interest, and 24h volume |
+| `hyperliquidStream` | Subscription | `{ coin }` | Live Hyperliquid `l2Book` and `activeAssetCtx` updates over SSE |
 
-More SDK guides and examples: [siebly.com](https://siebly.com) and [docs.siebly.com](https://docs.siebly.com/).
+Client cache helpers exported from the root entrypoint: `getPublicClient(exchange, testnet)`, `getHtxFuturesClient()`, and `clearClientCache()`.
 
-## API key security
+## Supported exchanges and Siebly SDKs
 
-This API serves public market data and needs no API keys. If you extend it with private account or order procedures, protect centralised exchange API keys with strict IP whitelists and grant only the minimum permissions needed for the capabilities you use. On Hyperliquid, use a dedicated API wallet (agent wallet) rather than your main wallet private key, and keep all secrets in environment variables, never in source control.
+All 10 active Siebly TypeScript SDKs are included:
+
+| Exchange | ID | npm package | GitHub | Docs |
+| --- | --- | --- | --- | --- |
+| Hyperliquid | `hyperliquid` | [`@siebly/hyperliquid-api`](https://www.npmjs.com/package/@siebly/hyperliquid-api) | [sieblyio/hyperliquid-api](https://github.com/sieblyio/hyperliquid-api) | [docs.siebly.com/hyperliquid/](https://docs.siebly.com/hyperliquid/) |
+| Binance | `binance` | [`binance`](https://www.npmjs.com/package/binance) | [sieblyio/binance](https://github.com/sieblyio/binance) | [docs.siebly.com](https://docs.siebly.com/) |
+| Bybit | `bybit` | [`bybit-api`](https://www.npmjs.com/package/bybit-api) | [sieblyio/bybit-api](https://github.com/sieblyio/bybit-api) | [docs.siebly.com](https://docs.siebly.com/) |
+| OKX | `okx` | [`okx-api`](https://www.npmjs.com/package/okx-api) | [sieblyio/okx-api](https://github.com/sieblyio/okx-api) | [docs.siebly.com](https://docs.siebly.com/) |
+| Bitget | `bitget` | [`bitget-api`](https://www.npmjs.com/package/bitget-api) | [sieblyio/bitget-api](https://github.com/sieblyio/bitget-api) | [docs.siebly.com](https://docs.siebly.com/) |
+| KuCoin | `kucoin` | [`kucoin-api`](https://www.npmjs.com/package/kucoin-api) | [sieblyio/kucoin-api](https://github.com/sieblyio/kucoin-api) | [docs.siebly.com](https://docs.siebly.com/) |
+| Gate.io | `gateio` | [`gateio-api`](https://www.npmjs.com/package/gateio-api) | [sieblyio/gateio-api](https://github.com/sieblyio/gateio-api) | [docs.siebly.com](https://docs.siebly.com/) |
+| Coinbase | `coinbase` | [`coinbase-api`](https://www.npmjs.com/package/coinbase-api) | [sieblyio/coinbase-api](https://github.com/sieblyio/coinbase-api) | [docs.siebly.com](https://docs.siebly.com/) |
+| Kraken | `kraken` | [`@siebly/kraken-api`](https://www.npmjs.com/package/@siebly/kraken-api) | [sieblyio/kraken-api](https://github.com/sieblyio/kraken-api) | [docs.siebly.com](https://docs.siebly.com/) |
+| HTX | `htx` | [`@siebly/htx-api`](https://www.npmjs.com/package/@siebly/htx-api) | [sieblyio/htx-api](https://github.com/sieblyio/htx-api) | [docs.siebly.com](https://docs.siebly.com/) |
+
+Explore all SDKs at [siebly.io](https://siebly.io) and [siebly.com](https://siebly.com).
+
+## Security guidance
+
+This package uses public, read-only market data endpoints and requires no API keys or private keys.
+
+If you extend this router with authenticated trading or account procedures:
+- Always apply strict IP whitelists on centralised exchange API keys and grant only the minimum permissions needed for the required capabilities (for example, keep withdrawal permissions disabled).
+- On Hyperliquid, use a dedicated approved API wallet with limited permissions rather than your main wallet private key.
+- Keep secrets in environment variables or a secret manager, never in source files or browser bundles.
+
+See [SECURITY.md](./SECURITY.md) for vulnerability reporting.
+
+## Troubleshooting
+
+- **Some venues fail in `tickers`**: Regional restrictions or temporary exchange maintenance can affect individual venues. `tickers` uses `Promise.allSettled` and returns partial results alongside an `errors` array so one venue never blocks the others.
+- **SSE stream disconnects behind a reverse proxy**: Disable response buffering (for example `X-Accel-Buffering: no` in Nginx) and ensure proxy read timeouts allow long-lived SSE connections.
+- **Node 20 EventSource**: Use `createCryptoMarketClient` from this package (which wires up the `eventsource` package) rather than relying on a global `EventSource`.
+
+## Related projects
+
+- [hono-crypto-market-api](https://github.com/harbourlark/hono-crypto-market-api) - Hono HTTP and SSE crypto market data API across 10 exchanges
+- [hyperliquid-api-mcp](https://github.com/harbourlark/hyperliquid-api-mcp) - Model Context Protocol server for Hyperliquid
+- [crypto-exchange-mcp-server](https://github.com/harbourlark/crypto-exchange-mcp-server) - Multi-exchange MCP server across all 10 active Siebly SDKs
+- [hyperliquid-cli](https://github.com/harbourlark/hyperliquid-cli) - Fast Hyperliquid terminal CLI
 
 ## Licence
 
-MIT
+MIT. See [LICENSE](./LICENSE).

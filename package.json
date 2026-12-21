@@ -1,6 +1,6 @@
 {
   "name": "trpc-crypto-market-api",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Typed tRPC v11 crypto market data API across 10 exchanges with live Hyperliquid WebSocket SSE subscriptions, built on the Siebly SDKs.",
   "type": "module",
   "license": "MIT",
@@ -23,23 +23,33 @@
     "build": "tsc",
     "typecheck": "tsc --noEmit",
     "start": "node dist/server.js",
-    "smoke": "node dist/smoke.js"
+    "smoke": "node dist/smoke.js",
+    "prepublishOnly": "npm run typecheck && npm run build"
   },
   "keywords": [
     "trpc",
+    "trpc-v11",
     "typescript",
+    "typescript-sdk",
+    "crypto-exchange-api",
     "hyperliquid",
-    "crypto",
-    "market-data",
-    "websocket",
-    "sse",
+    "hyperliquid-api",
     "binance",
     "bybit",
     "okx",
-    "kraken",
+    "bitget",
+    "kucoin",
+    "gateio",
     "coinbase",
+    "kraken",
+    "htx",
+    "market-data",
+    "websocket",
+    "sse",
     "orderbook",
     "candlesticks",
+    "funding-rate",
+    "siebly",
     "nodejs"
   ],
   "engines": {
@@ -66,7 +76,12 @@
     "typescript": "^5.8.0"
   },
   "files": [
-    "dist"
+    "dist",
+    "README.md",
+    "LICENSE",
+    "SECURITY.md",
+    "CONTRIBUTING.md",
+    "CHANGELOG.md"
   ],
   "repository": {
     "type": "git",
@@ -75,5 +90,6 @@
   "homepage": "https://github.com/harbourlark/trpc-crypto-market-api#readme",
   "bugs": {
     "url": "https://github.com/harbourlark/trpc-crypto-market-api/issues"
-  }
+  },
+  "author": "harbourlark"
 }

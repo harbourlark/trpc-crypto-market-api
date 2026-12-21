@@ -1,3 +1,5 @@
+import { TRPCClientError } from "@trpc/client";
+import { clearClientCache, getHtxFuturesClient, getPublicClient } from "./clients.js";
 import { startServer } from "./server.js";
 import { createCryptoMarketClient } from "./client.js";
 
@@ -9,7 +11,33 @@ const check = (name: string, ok: boolean, detail: string) => {
   console.log(`${ok ? "PASS" : "FAIL"} ${name}: ${detail}`);
 };
 
+async function expectBadRequest(name: string, fn: () => Promise<unknown>) {
+  try {
+    await fn();
+    check(name, false, "expected BAD_REQUEST but call succeeded");
+  } catch (err) {
+    const isBadRequest = err instanceof TRPCClientError && err.data?.code === "BAD_REQUEST";
+    check(name, isBadRequest, isBadRequest ? `rejected with BAD_REQUEST` : `unexpected error: ${String(err)}`);
+  }
+}
+
 try {
+  // 1. Client cache reuse and reset
+  clearClientCache();
+  const hl1 = getPublicClient("hyperliquid", false);
+  const hl2 = getPublicClient("hyperliquid", false);
+  const hlTest = getPublicClient("hyperliquid", true);
+  const htxF1 = getHtxFuturesClient();
+  const htxF2 = getHtxFuturesClient();
+  clearClientCache();
+  const hl3 = getPublicClient("hyperliquid", false);
+  check(
+    "clientCache",
+    hl1 === hl2 && hl1 !== hlTest && htxF1 === htxF2 && hl1 !== hl3,
+    "lazy per-exchange reuse, testnet separation, and clearClientCache() verified",
+  );
+
+  // 2. Core procedures live against mainnet (zero API keys)
   const health = await client.health.query();
   check("health", health.status === "ok" && health.exchanges.length === 10, `${health.exchanges.length} exchanges`);
 
@@ -20,7 +48,21 @@ try {
   check("ticker", ticker.bestBid > 0, `binance BTC bid ${ticker.bestBid} ask ${ticker.bestAsk}`);
 
   const tickers = await client.tickers.query({ base: "BTC" });
-  check("tickers", tickers.tickers.length >= 8, `${tickers.tickers.length}/10 ok; failures: ${tickers.errors.map((f) => f.exchange + " (" + f.message + ")").join("; ") || "none"}`);
+  check(
+    "tickers",
+    tickers.tickers.length >= 8,
+    `${tickers.tickers.length}/10 ok; failures: ${tickers.errors.map((f) => f.exchange + " (" + f.message + ")").join("; ") || "none"}`,
+  );
+
+  const deduped = await client.tickers.query({
+    base: "ETH",
+    exchanges: ["hyperliquid", "binance", "hyperliquid"],
+  });
+  check(
+    "tickersDedupe",
+    deduped.requested === 2 && deduped.tickers.length === 2,
+    `requested=${deduped.requested}, succeeded=${deduped.succeeded}`,
+  );
 
   const book = await client.orderbook.query({ exchange: "hyperliquid", base: "ETH", depth: 10 });
   check("orderbook", book.bids.length > 0 && book.spreadBps !== null, `hyperliquid ETH mid ${book.midPrice} spreadBps ${book.spreadBps?.toFixed(3)}`);
@@ -28,9 +70,20 @@ try {
   const candles = await client.candles.query({ exchange: "hyperliquid", base: "BTC", interval: "1h", limit: 24 });
   check("candles", candles.count > 0, `hyperliquid BTC 1h ${candles.count} candles`);
 
-  const funding = await client.hyperliquidFunding.query({ coins: ["BTC", "ETH", "SOL"] });
+  const funding = await client.hyperliquidFunding.query({ coins: ["BTC", "ETH", "SOL", "BTC"] });
   check("hyperliquidFunding", funding.count === 3, funding.snapshots.map((s) => s.coin).join(", "));
 
+  // 3. Input validation guardrails (BAD_REQUEST)
+  await expectBadRequest("rejectBlankBase", () => client.ticker.query({ exchange: "hyperliquid", base: "   " }));
+  await expectBadRequest("rejectInvalidSymbol", () => client.orderbook.query({ exchange: "hyperliquid", base: "---" }));
+  await expectBadRequest("rejectUnknownExchange", () =>
+    client.ticker.query({ exchange: "unknown-venue" as "hyperliquid", base: "BTC" }),
+  );
+  await expectBadRequest("rejectInvalidDepth", () =>
+    client.orderbook.query({ exchange: "hyperliquid", base: "BTC", depth: 999 }),
+  );
+
+  // 4. Live Hyperliquid WebSocket SSE subscription
   const counts = { l2Book: 0, activeAssetCtx: 0 };
   await new Promise<void>((resolve, reject) => {
     const timer = setTimeout(() => {
@@ -61,6 +114,7 @@ try {
   console.log("FAIL", err instanceof Error ? err.message : String(err));
 } finally {
   await running.close();
+  await running.close(); // Verify idempotent close()
 }
 
 console.log(failed === 0 ? "SMOKE OK" : `SMOKE FAILED (${failed})`);

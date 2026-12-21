@@ -1,13 +1,4 @@
-import { RestClient as HyperliquidClient } from "@siebly/hyperliquid-api";
-import { MainClient as BinanceClient } from "binance";
-import { RestClientV5 as BybitClient } from "bybit-api";
-import { RestClient as OkxClient } from "okx-api";
-import { RestClientV2 as BitgetClient } from "bitget-api";
-import { SpotClient as KucoinSpotClient } from "kucoin-api";
-import { RestClient as GateClient } from "gateio-api";
-import { CBAdvancedTradeClient } from "coinbase-api";
-import { SpotClient as KrakenSpotClient } from "@siebly/kraken-api";
-import { SpotClient as HtxSpotClient } from "@siebly/htx-api";
+import { getPublicClient } from "./clients.js";
 import {
   ALL_EXCHANGES,
   type BookLevel,
@@ -173,7 +164,7 @@ export async function fetchExchangeOrderBook(
 
   switch (exchange) {
     case "hyperliquid": {
-      const client = new HyperliquidClient({ testnet });
+      const client = getPublicClient("hyperliquid", testnet);
       const book = await client.getOrderBook({ coin: base });
       if (!book || !book.levels) {
         throw new Error(`No order book returned for ${base} on Hyperliquid`);
@@ -190,7 +181,7 @@ export async function fetchExchangeOrderBook(
     }
 
     case "binance": {
-      const client = new BinanceClient();
+      const client = getPublicClient("binance");
       const market = `${base}USDT`;
       const book = await client.getOrderBook({
         symbol: market,
@@ -207,7 +198,7 @@ export async function fetchExchangeOrderBook(
     }
 
     case "bybit": {
-      const client = new BybitClient();
+      const client = getPublicClient("bybit");
       const market = `${base}USDT`;
       const res = await client.getOrderbook({
         category: "spot",
@@ -225,7 +216,7 @@ export async function fetchExchangeOrderBook(
     }
 
     case "okx": {
-      const client = new OkxClient();
+      const client = getPublicClient("okx");
       const market = `${base}-USDT`;
       const books = await client.getOrderBook({
         instId: market,
@@ -246,7 +237,7 @@ export async function fetchExchangeOrderBook(
     }
 
     case "bitget": {
-      const client = new BitgetClient();
+      const client = getPublicClient("bitget");
       const market = `${base}USDT`;
       const res = await client.getSpotOrderBookDepth({
         symbol: market,
@@ -264,7 +255,7 @@ export async function fetchExchangeOrderBook(
     }
 
     case "kucoin": {
-      const client = new KucoinSpotClient();
+      const client = getPublicClient("kucoin");
       const market = `${base}-USDT`;
       const res = await client.getOrderBookLevel100({ symbol: market });
       return buildOrderBook(
@@ -278,7 +269,7 @@ export async function fetchExchangeOrderBook(
     }
 
     case "gateio": {
-      const client = new GateClient();
+      const client = getPublicClient("gateio");
       const market = `${base}_USDT`;
       const book = await client.getSpotOrderBook({
         currency_pair: market,
@@ -295,7 +286,7 @@ export async function fetchExchangeOrderBook(
     }
 
     case "coinbase": {
-      const client = new CBAdvancedTradeClient();
+      const client = getPublicClient("coinbase");
       const market = `${base}-USD`;
       const res = await client.getPublicProductBook({
         product_id: market,
@@ -316,7 +307,7 @@ export async function fetchExchangeOrderBook(
     }
 
     case "kraken": {
-      const client = new KrakenSpotClient();
+      const client = getPublicClient("kraken");
       const krakenBase = base === "BTC" ? "XBT" : base;
       const market = `${krakenBase}USD`;
       const res = await client.getOrderBook({
@@ -339,7 +330,7 @@ export async function fetchExchangeOrderBook(
     }
 
     case "htx": {
-      const client = new HtxSpotClient();
+      const client = getPublicClient("htx");
       const market = `${base.toLowerCase()}usdt`;
       const res = await client.getMarketDepth({
         symbol: market,
@@ -373,8 +364,9 @@ export async function fetchMultiExchangeTickers(
   testnet = false,
 ): Promise<MultiTickerSummary> {
   const symbol = normaliseBaseAsset(rawSymbol);
+  const uniqueExchanges = Array.from(new Set(exchanges));
   const settled = await Promise.allSettled(
-    exchanges.map((ex) => fetchExchangeTicker(ex, symbol, testnet)),
+    uniqueExchanges.map((ex) => fetchExchangeTicker(ex, symbol, testnet)),
   );
 
   const tickers: ExchangeTicker[] = [];
@@ -382,7 +374,7 @@ export async function fetchMultiExchangeTickers(
 
   for (let i = 0; i < settled.length; i += 1) {
     const entry = settled[i];
-    const ex = exchanges[i];
+    const ex = uniqueExchanges[i];
     if (entry.status === "fulfilled") {
       tickers.push(entry.value);
     } else {
@@ -418,7 +410,7 @@ export async function fetchMultiExchangeTickers(
 
   return {
     symbol,
-    requested: exchanges.length,
+    requested: uniqueExchanges.length,
     succeeded: tickers.length,
     failed: errors.length,
     bestBidVenue,
@@ -435,7 +427,7 @@ export async function fetchHyperliquidFunding(
   limit = 15,
   testnet = false,
 ): Promise<HyperliquidFundingSnapshot[]> {
-  const client = new HyperliquidClient({ testnet });
+  const client = getPublicClient("hyperliquid", testnet);
   const [meta, contexts] = await client.getPerpAssetContexts();
   const wanted =
     coins && coins.length > 0

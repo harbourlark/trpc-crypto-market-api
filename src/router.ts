@@ -1,5 +1,4 @@
-import { initTRPC, TRPCError } from "@trpc/server";
-import { tracked } from "@trpc/server";
+import { initTRPC, TRPCError, tracked } from "@trpc/server";
 import { z } from "zod";
 import {
   WebsocketClient,
@@ -23,10 +22,37 @@ export interface CryptoMarketContext {
 
 const t = initTRPC.context<CryptoMarketContext>().create();
 
+const ASSET_PATTERN = /^[A-Za-z0-9]{1,20}$/;
+
 const exchangeSchema = z.enum(ALL_EXCHANGES);
 const intervalSchema = z.enum(CANDLE_INTERVALS);
-const baseSchema = z.string().min(1).max(20).transform((v) => normaliseBaseAsset(v));
-const quoteSchema = z.string().min(1).max(10).default("USDT").transform((v) => v.trim().toUpperCase());
+
+const baseSchema = z
+  .string()
+  .trim()
+  .min(1, "Base asset cannot be empty")
+  .max(24, "Base asset is too long")
+  .transform((v) => {
+    const stripped = v
+      .toUpperCase()
+      .replace(/[-/_]?(USDT|USDC|USD|PERP)$/, "");
+    return stripped;
+  })
+  .refine((v) => ASSET_PATTERN.test(v), {
+    message: "Base asset must be 1 to 20 alphanumeric characters (e.g. BTC, ETH, SOL)",
+  })
+  .transform((v) => normaliseBaseAsset(v));
+
+const quoteSchema = z
+  .string()
+  .trim()
+  .min(1, "Quote asset cannot be empty")
+  .max(10, "Quote asset is too long")
+  .default("USDT")
+  .transform((v) => v.toUpperCase())
+  .refine((v) => ASSET_PATTERN.test(v), {
+    message: "Quote asset must be alphanumeric (e.g. USDT, USDC, USD)",
+  });
 
 const silentWsLogger: DefaultLogger = {
   trace: () => {},
@@ -121,7 +147,16 @@ export const cryptoMarketRouter = t.router({
     }),
 
   tickers: t.procedure
-    .input(z.object({ base: baseSchema, exchanges: z.array(exchangeSchema).min(1).optional() }))
+    .input(
+      z.object({
+        base: baseSchema,
+        exchanges: z
+          .array(exchangeSchema)
+          .min(1)
+          .transform((list) => Array.from(new Set(list)))
+          .optional(),
+      }),
+    )
     .query(({ input, ctx }) =>
       fetchMultiExchangeTickers(input.base, input.exchanges ?? ALL_EXCHANGES, ctx.testnet),
     ),
@@ -172,7 +207,11 @@ export const cryptoMarketRouter = t.router({
     .input(
       z
         .object({
-          coins: z.array(z.string().min(1)).optional(),
+          coins: z
+            .array(baseSchema)
+            .min(1)
+            .transform((list) => Array.from(new Set(list)))
+            .optional(),
           limit: z.number().int().min(1).max(100).default(15),
         })
         .default({}),
@@ -188,6 +227,7 @@ export const cryptoMarketRouter = t.router({
       const queue: HyperliquidStreamEvent[] = [];
       let wake: (() => void) | null = null;
       let failure: Error | null = null;
+      let closed = false;
       const notify = () => {
         const fn = wake;
         wake = null;
@@ -198,6 +238,17 @@ export const cryptoMarketRouter = t.router({
         { testnet: ctx.testnet, connectionTimeout: 10_000, pongTimeout: 5_000 },
         silentWsLogger,
       );
+      const cleanup = () => {
+        if (closed) return;
+        closed = true;
+        signal?.removeEventListener("abort", onAbort);
+        try {
+          wsClient.closeAll();
+        } catch {
+          // Ignore teardown errors if the socket is already closed.
+        }
+      };
+
       wsClient.on("message", (msg: WebsocketMessageEvent) => {
         const event = toStreamEvent(msg);
         if (event) {
@@ -233,8 +284,7 @@ export const cryptoMarketRouter = t.router({
           });
         }
       } finally {
-        signal?.removeEventListener("abort", onAbort);
-        wsClient.closeAll();
+        cleanup();
       }
     }),
 });
