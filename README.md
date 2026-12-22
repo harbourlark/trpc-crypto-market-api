@@ -5,7 +5,7 @@
 [![tRPC v11](https://img.shields.io/badge/tRPC-v11-2596BE)](https://trpc.io/)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](./LICENSE)
 
-Typed [tRPC v11](https://trpc.io/) crypto market data API and client covering **10 exchanges** with live Hyperliquid WebSocket Server-Sent Events (SSE) subscriptions, built on the official [Siebly](https://siebly.io) TypeScript SDKs ([siebly.com](https://siebly.com) | [docs.siebly.com](https://docs.siebly.com/)).
+Typed [tRPC v11](https://trpc.io/) crypto market data API, analytics sub-router, and client covering **10 exchanges** with live Hyperliquid WebSocket Server-Sent Events (SSE) subscriptions, built on the official [Siebly](https://siebly.io) TypeScript SDKs ([siebly.com](https://siebly.com) | [docs.siebly.com](https://docs.siebly.com/)).
 
 Runs standalone with zero extra web framework and zero exchange API keys required.
 
@@ -15,12 +15,17 @@ Runs standalone with zero extra web framework and zero exchange API keys require
   Typed tRPC v11 Client (createCryptoMarketClient)
    |-- Queries (httpBatchLink) ------------> POST/GET /health, /exchanges, /ticker,
    |                                                  /tickers, /orderbook, /candles,
-   |                                                  /hyperliquidFunding
+   |                                                  /hyperliquidFunding,
+   |                                                  /analytics.imbalance,
+   |                                                  /analytics.spread,
+   |                                                  /analytics.candles,
+   |                                                  /analytics.fundingExtremes
    `-- Subscriptions (httpSubscriptionLink) -> SSE   /hyperliquidStream
                                                         |
                                                         v
   Standalone tRPC HTTP Server (startServer / CLI)
    |-- Zod input validation & exchange deduplication
+   |-- Pure analytics helpers (trpc-crypto-market-api/analytics)
    |-- Lazy per-exchange Siebly REST client cache (src/clients.ts)
    `-- @siebly/hyperliquid-api WebsocketClient (async generator + tracked() SSE)
 ```
@@ -33,11 +38,12 @@ Every exchange call goes through its corresponding Siebly SDK rather than hand-w
 git clone https://github.com/harbourlark/trpc-crypto-market-api.git
 cd trpc-crypto-market-api
 npm install
-npm run build
+npm test
 npm run smoke
 ```
 
-`npm run smoke` starts the server on an ephemeral local port and verifies the client cache, all 10 live mainnet exchanges, exchange deduplication, `BAD_REQUEST` input validation guardrails, and a live Hyperliquid WebSocket SSE stream (`l2Book` and `activeAssetCtx`) with no API keys.
+- `npm test` runs the deterministic zero-network `node:test` suite covering all analytics helpers, router metadata, and Zod validation.
+- `npm run smoke` starts the server on an ephemeral local port and verifies the client cache, all 10 live mainnet exchanges, exchange deduplication, all four `analytics.*` procedures, `BAD_REQUEST` input validation guardrails, and a live Hyperliquid WebSocket SSE stream (`l2Book` and `activeAssetCtx`) with no API keys.
 
 ## Running the CLI server
 
@@ -62,7 +68,7 @@ Invalid arguments or port values exit with status code `2`. The server handles `
 
 ## Programmatic usage
 
-### Server and typed client
+### Server, typed client, and analytics sub-router
 
 ```ts
 import {
@@ -77,21 +83,43 @@ const client = createCryptoMarketClient(server.url);
 const summary = await client.tickers.query({ base: "BTC" });
 console.log(summary.bestBidVenue, summary.bestAskVenue, summary.crossSpreadBps);
 
-// Hyperliquid L2 order book with mid price and spread in bps
-const book = await client.orderbook.query({
+// Top-of-book imbalance on Hyperliquid
+const { imbalance } = await client.analytics.imbalance.query({
   exchange: "hyperliquid",
   base: "ETH",
-  depth: 10,
+  depth: 20,
+  levels: 10,
 });
-console.log(book.midPrice, book.spreadBps);
+console.log(imbalance.bias, imbalance.imbalanceRatio, imbalance.notionalImbalanceRatio);
 
-// Hyperliquid perp funding rates
-const funding = await client.hyperliquidFunding.query({
-  coins: ["BTC", "ETH", "SOL"],
+// Cross-exchange spread dispersion and per-venue median deviations
+const { spread } = await client.analytics.spread.query({
+  base: "BTC",
+  exchanges: ["hyperliquid", "binance", "bybit", "okx"],
 });
-console.log(funding.snapshots);
+console.log(spread.medianMidPrice, spread.dispersionBps, spread.venueDeviations);
+
+// Hyperliquid perpetual funding extremes
+const { extremes } = await client.analytics.fundingExtremes.query({
+  limit: 25,
+  topN: 5,
+});
+console.log(extremes.highestPositive, extremes.mostNegative);
 
 await server.close();
+```
+
+### Pure analytics subpath (zero network)
+
+Import the analytics helpers directly from `trpc-crypto-market-api/analytics` for client-side calculations, custom pipelines, or deterministic tests:
+
+```ts
+import {
+  computeOrderBookImbalance,
+  summariseCrossExchangeSpread,
+  summariseCandles,
+  rankHyperliquidFundingExtremes,
+} from "trpc-crypto-market-api/analytics";
 ```
 
 ### Live Hyperliquid SSE subscription
@@ -134,6 +162,10 @@ sub.unsubscribe();
 | `orderbook` | Query | `{ exchange?, base, depth? }` | Normalised L2 order book (`depth` 1 to 100), mid price, and spread in bps |
 | `candles` | Query | `{ exchange?, base, quote?, interval?, limit? }` | Normalised OHLCV candles (`1m`, `5m`, `15m`, `1h`, `4h`, `1d`, up to 500 bars) |
 | `hyperliquidFunding` | Query | `{ coins?, limit? }` | Hyperliquid perpetual mark/oracle prices, 1h and annualised funding rates, open interest, and 24h volume |
+| `analytics.imbalance` | Query | `{ exchange?, base, depth?, levels? }` | L2 order book plus top-N bid/ask volume, notional imbalance ratio, and side bias |
+| `analytics.spread` | Query | `{ base, exchanges? }` | Cross-exchange ticker summary plus median mid price, dispersion (bps), and per-venue deviations |
+| `analytics.candles` | Query | `{ exchange?, base, quote?, interval?, limit? }` | OHLCV candles plus period return %, typical-price VWAP, and realised log-return volatility (bps) |
+| `analytics.fundingExtremes` | Query | `{ coins?, limit?, topN? }` | Ranked highest positive and most negative Hyperliquid perpetual funding rates plus mean/median annualised % |
 | `hyperliquidStream` | Subscription | `{ coin }` | Live Hyperliquid `l2Book` and `activeAssetCtx` updates over SSE |
 
 Client cache helpers exported from the root entrypoint: `getPublicClient(exchange, testnet)`, `getHtxFuturesClient()`, and `clearClientCache()`.

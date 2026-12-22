@@ -25,4 +25,16 @@ export {
   normaliseBaseAsset,
 } from "./orderbook.js";
 export { fetchExchangeCandles } from "./candles.js";
+export {
+  computeOrderBookImbalance,
+  rankHyperliquidFundingExtremes,
+  summariseCandles,
+  summariseCrossExchangeSpread,
+  type CandleRangeSummary,
+  type CrossExchangeSpreadSummary,
+  type FundingExtremesSummary,
+  type ImbalanceBias,
+  type OrderBookImbalance,
+  type VenueDeviation,
+} from "./analytics.js";
 export * from "./types.js";

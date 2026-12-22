@@ -6,6 +6,12 @@ import {
   type WebsocketMessageEvent,
 } from "@siebly/hyperliquid-api";
 import {
+  computeOrderBookImbalance,
+  rankHyperliquidFundingExtremes,
+  summariseCandles,
+  summariseCrossExchangeSpread,
+} from "./analytics.js";
+import {
   EXCHANGE_METADATA,
   fetchExchangeOrderBook,
   fetchExchangeTicker,
@@ -126,6 +132,94 @@ function toStreamEvent(msg: WebsocketMessageEvent): HyperliquidStreamEvent | nul
   return null;
 }
 
+const analyticsRouter = t.router({
+  imbalance: t.procedure
+    .input(
+      z.object({
+        exchange: exchangeSchema.default("hyperliquid"),
+        base: baseSchema,
+        depth: z.number().int().min(1).max(100).default(20),
+        levels: z.number().int().min(1).max(100).default(10),
+      }),
+    )
+    .query(async ({ input, ctx }) => {
+      const book = await fetchExchangeOrderBook(input.exchange, input.base, input.depth, ctx.testnet);
+      const imbalance = computeOrderBookImbalance(book, input.levels);
+      return { book, imbalance };
+    }),
+
+  spread: t.procedure
+    .input(
+      z.object({
+        base: baseSchema,
+        exchanges: z
+          .array(exchangeSchema)
+          .min(1)
+          .transform((list) => Array.from(new Set(list)))
+          .optional(),
+      }),
+    )
+    .query(async ({ input, ctx }) => {
+      const summary = await fetchMultiExchangeTickers(
+        input.base,
+        input.exchanges ?? ALL_EXCHANGES,
+        ctx.testnet,
+      );
+      const spread = summariseCrossExchangeSpread(summary.tickers);
+      return { summary, spread };
+    }),
+
+  candles: t.procedure
+    .input(
+      z.object({
+        exchange: exchangeSchema.default("hyperliquid"),
+        base: baseSchema,
+        quote: quoteSchema,
+        interval: intervalSchema.default("1h"),
+        limit: z.number().int().min(2).max(500).default(24),
+      }),
+    )
+    .query(async ({ input, ctx }) => {
+      const candles = await fetchExchangeCandles({
+        exchange: input.exchange,
+        symbol: input.base,
+        quote: input.quote,
+        interval: input.interval,
+        limit: input.limit,
+        testnet: ctx.testnet,
+      });
+      const summary = summariseCandles(candles);
+      return {
+        exchange: input.exchange,
+        symbol: input.base,
+        interval: input.interval,
+        count: candles.length,
+        summary,
+        candles,
+      };
+    }),
+
+  fundingExtremes: t.procedure
+    .input(
+      z
+        .object({
+          coins: z
+            .array(baseSchema)
+            .min(1)
+            .transform((list) => Array.from(new Set(list)))
+            .optional(),
+          limit: z.number().int().min(1).max(100).default(25),
+          topN: z.number().int().min(1).max(20).default(5),
+        })
+        .default({}),
+    )
+    .query(async ({ input, ctx }) => {
+      const snapshots = await fetchHyperliquidFunding(input.coins, input.limit, ctx.testnet);
+      const extremes = rankHyperliquidFundingExtremes(snapshots, input.topN);
+      return { exchange: "hyperliquid" as const, testnet: ctx.testnet, count: snapshots.length, extremes };
+    }),
+});
+
 export const cryptoMarketRouter = t.router({
   health: t.procedure.query(({ ctx }) => ({
     status: "ok" as const,
@@ -220,6 +314,8 @@ export const cryptoMarketRouter = t.router({
       const snapshots = await fetchHyperliquidFunding(input.coins, input.limit, ctx.testnet);
       return { exchange: "hyperliquid" as const, testnet: ctx.testnet, count: snapshots.length, snapshots };
     }),
+
+  analytics: analyticsRouter,
 
   hyperliquidStream: t.procedure
     .input(z.object({ coin: baseSchema }))

@@ -2,6 +2,14 @@
 
 All notable changes to `trpc-crypto-market-api` are documented in this file.
 
+## [0.2.0] - 2026-12-22
+
+### Added
+- Pure zero-network `trpc-crypto-market-api/analytics` subpath (also re-exported from root) with `computeOrderBookImbalance`, `summariseCrossExchangeSpread`, `summariseCandles`, and `rankHyperliquidFundingExtremes`.
+- Typed `analytics` tRPC v11 sub-router with four new queries: `analytics.imbalance`, `analytics.spread`, `analytics.candles`, and `analytics.fundingExtremes`.
+- Deterministic zero-network `node:test` unit suite (`test/analytics.test.mjs`) wired into `npm test`, `prepublishOnly`, and GitHub Actions CI across Node 20 and 22.
+- Live mainnet smoke checks for all four `analytics.*` procedures in `npm run smoke`.
+
 ## [0.1.1] - 2026-12-21
 
 ### Added

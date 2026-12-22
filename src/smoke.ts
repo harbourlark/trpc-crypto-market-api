@@ -17,7 +17,7 @@ async function expectBadRequest(name: string, fn: () => Promise<unknown>) {
     check(name, false, "expected BAD_REQUEST but call succeeded");
   } catch (err) {
     const isBadRequest = err instanceof TRPCClientError && err.data?.code === "BAD_REQUEST";
-    check(name, isBadRequest, isBadRequest ? `rejected with BAD_REQUEST` : `unexpected error: ${String(err)}`);
+    check(name, isBadRequest, isBadRequest ? "rejected with BAD_REQUEST" : `unexpected error: ${String(err)}`);
   }
 }
 
@@ -73,7 +73,54 @@ try {
   const funding = await client.hyperliquidFunding.query({ coins: ["BTC", "ETH", "SOL", "BTC"] });
   check("hyperliquidFunding", funding.count === 3, funding.snapshots.map((s) => s.coin).join(", "));
 
-  // 3. Input validation guardrails (BAD_REQUEST)
+  // 3. Typed analytics sub-router live against mainnet
+  const imbalanceRes = await client.analytics.imbalance.query({
+    exchange: "hyperliquid",
+    base: "BTC",
+    depth: 10,
+    levels: 5,
+  });
+  check(
+    "analytics.imbalance",
+    imbalanceRes.imbalance.levelsEvaluated > 0 &&
+      imbalanceRes.imbalance.imbalanceRatio >= -1 &&
+      imbalanceRes.imbalance.imbalanceRatio <= 1,
+    `bias=${imbalanceRes.imbalance.bias}, ratio=${imbalanceRes.imbalance.imbalanceRatio}`,
+  );
+
+  const spreadRes = await client.analytics.spread.query({
+    base: "BTC",
+    exchanges: ["hyperliquid", "binance", "bybit", "okx"],
+  });
+  check(
+    "analytics.spread",
+    spreadRes.spread.venueCount >= 3 && spreadRes.spread.medianMidPrice !== null,
+    `venues=${spreadRes.spread.venueCount}, median=${spreadRes.spread.medianMidPrice}, dispersionBps=${spreadRes.spread.dispersionBps}`,
+  );
+
+  const candleSummaryRes = await client.analytics.candles.query({
+    exchange: "hyperliquid",
+    base: "ETH",
+    interval: "1h",
+    limit: 12,
+  });
+  check(
+    "analytics.candles",
+    candleSummaryRes.count >= 2 && candleSummaryRes.summary.vwap !== null,
+    `count=${candleSummaryRes.count}, changePct=${candleSummaryRes.summary.changePct}, volBps=${candleSummaryRes.summary.realisedVolatilityBps}`,
+  );
+
+  const fundingExtremesRes = await client.analytics.fundingExtremes.query({
+    limit: 20,
+    topN: 3,
+  });
+  check(
+    "analytics.fundingExtremes",
+    fundingExtremesRes.count > 0 && fundingExtremesRes.extremes.meanAnnualisedPct !== null,
+    `count=${fundingExtremesRes.count}, meanAnnualisedPct=${fundingExtremesRes.extremes.meanAnnualisedPct}`,
+  );
+
+  // 4. Input validation guardrails (BAD_REQUEST)
   await expectBadRequest("rejectBlankBase", () => client.ticker.query({ exchange: "hyperliquid", base: "   " }));
   await expectBadRequest("rejectInvalidSymbol", () => client.orderbook.query({ exchange: "hyperliquid", base: "---" }));
   await expectBadRequest("rejectUnknownExchange", () =>
@@ -83,7 +130,7 @@ try {
     client.orderbook.query({ exchange: "hyperliquid", base: "BTC", depth: 999 }),
   );
 
-  // 4. Live Hyperliquid WebSocket SSE subscription
+  // 5. Live Hyperliquid WebSocket SSE subscription
   const counts = { l2Book: 0, activeAssetCtx: 0 };
   await new Promise<void>((resolve, reject) => {
     const timer = setTimeout(() => {
