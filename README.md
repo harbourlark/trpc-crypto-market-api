@@ -1,5 +1,6 @@
 # trpc-crypto-market-api
 
+[![npm](https://img.shields.io/npm/v/trpc-crypto-market-api.svg)](https://www.npmjs.com/package/trpc-crypto-market-api)
 [![Node.js >=20](https://img.shields.io/badge/node-%3E%3D20-339933)](https://nodejs.org/)
 [![TypeScript](https://img.shields.io/badge/TypeScript-5.8-3178C6)](https://www.typescriptlang.org/)
 [![tRPC v11](https://img.shields.io/badge/tRPC-v11-2596BE)](https://trpc.io/)
